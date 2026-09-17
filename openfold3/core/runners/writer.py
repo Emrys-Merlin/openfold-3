@@ -26,6 +26,7 @@ from biotite import structure
 from pytorch_lightning.callbacks import BasePredictionWriter
 
 from openfold3.core.data.io.structure.cif import write_structure
+from openfold3.core.utils.atomize_utils import get_token_representative_atoms
 from openfold3.core.utils.tensor_utils import tensor_tree_map
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ class OF3OutputWriter(BasePredictionWriter):
         full_confidence_output_dtype: Literal["float32", "float16"] = "float16",
         write_features: bool = False,
         write_latent_outputs: bool = False,
+        write_affinity_latent_outputs: bool = False,
         write_full_confidence_scores: bool = True,
     ):
         super().__init__(write_interval="batch")
@@ -96,6 +98,7 @@ class OF3OutputWriter(BasePredictionWriter):
         self.full_confidence_dtype = np.dtype(full_confidence_output_dtype)
         self.write_features = write_features
         self.write_latent_outputs = write_latent_outputs
+        self.write_affinity_latent_outputs = write_affinity_latent_outputs
         self.write_full_confidence_scores = write_full_confidence_scores
 
         # Track successfully predicted samples
@@ -230,6 +233,51 @@ class OF3OutputWriter(BasePredictionWriter):
                     out_file_full, **full_confidence_scores, allow_pickle=False
                 )
 
+    @staticmethod
+    def build_affinity_latent_pack(
+        batch: dict,
+        outputs: dict,
+        confidence_scores: dict,
+        batch_index: int,
+        query_id: str,
+        seed: int,
+    ) -> dict:
+        """Build the stable, cache-only input contract for an affinity head."""
+        representative_coords, representative_atom_mask = (
+            get_token_representative_atoms(
+                batch=batch,
+                x=outputs["atom_positions_predicted"],
+                atom_mask=batch["atom_mask"],
+            )
+        )
+        pack = {
+            "schema_version": "of3-affinity-latent-v1",
+            "query_id": query_id,
+            "seed": int(seed),
+            "si_trunk": outputs["si_trunk"][batch_index].detach().cpu(),
+            "zij_trunk": outputs["zij_trunk"][batch_index].detach().cpu(),
+            "representative_coords": (
+                representative_coords[batch_index].detach().cpu()
+            ),
+            "representative_atom_mask": (
+                representative_atom_mask[batch_index].detach().cpu()
+            ),
+            "token_mask": batch["token_mask"][batch_index].detach().cpu(),
+            "ligand_mask": batch["is_ligand"][batch_index].detach().cpu(),
+            "asym_id": batch["asym_id"][batch_index].detach().cpu(),
+        }
+        ranking_score = confidence_scores.get("sample_ranking_score")
+        if ranking_score is not None:
+            if isinstance(ranking_score, torch.Tensor):
+                pack["sample_ranking_score"] = (
+                    ranking_score[batch_index].detach().cpu()
+                )
+            else:
+                pack["sample_ranking_score"] = torch.as_tensor(
+                    ranking_score[batch_index]
+                )
+        return pack
+
     def write_all_outputs(self, batch: dict, outputs: dict, confidence_scores: dict):
         """Writes all outputs for a given batch."""
 
@@ -300,6 +348,19 @@ class OF3OutputWriter(BasePredictionWriter):
                 )
                 torch.save(cur_output, out_file)
                 del cur_output
+
+            if self.write_affinity_latent_outputs:
+                out_file = Path(f"{file_prefix}_affinity_latent.pt")
+                affinity_pack = self.build_affinity_latent_pack(
+                    batch=batch,
+                    outputs=outputs,
+                    confidence_scores=confidence_scores,
+                    batch_index=b,
+                    query_id=query_id,
+                    seed=seed,
+                )
+                torch.save(affinity_pack, out_file)
+                del affinity_pack
 
     def on_predict_batch_end(
         self,

@@ -165,6 +165,7 @@ class OutputWritingSettings(BaseModel):
     full_confidence_output_dtype: Literal["float16", "float32"] = "float16"
     write_features: bool = False
     write_latent_outputs: bool = False
+    write_affinity_latent_outputs: bool = False
     write_full_confidence_scores: bool = True
 
 

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from biotite import structure
 from biotite.structure.io import pdb, pdbx
 
@@ -234,3 +235,36 @@ class TestPredictionWriter:
 
         assert writer.failed_count == 1
         assert writer.success_count == 0
+
+    def test_build_affinity_latent_pack(self, monkeypatch):
+        representative_coords = torch.randn(1, 2, 3, 3)
+        representative_mask = torch.ones(1, 2, 3)
+        monkeypatch.setattr(
+            "openfold3.core.runners.writer.get_token_representative_atoms",
+            lambda **_: (representative_coords, representative_mask),
+        )
+        batch = {
+            "atom_mask": torch.ones(1, 1, 4),
+            "token_mask": torch.ones(1, 1, 3),
+            "is_ligand": torch.tensor([[[0, 0, 1]]]),
+            "asym_id": torch.tensor([[[1, 1, 2]]]),
+        }
+        outputs = {
+            "atom_positions_predicted": torch.randn(1, 2, 4, 3),
+            "si_trunk": torch.randn(1, 1, 3, 8),
+            "zij_trunk": torch.randn(1, 1, 3, 3, 4),
+        }
+        pack = OF3OutputWriter.build_affinity_latent_pack(
+            batch=batch,
+            outputs=outputs,
+            confidence_scores={"sample_ranking_score": np.array([[0.2, 0.8]])},
+            batch_index=0,
+            query_id="complex",
+            seed=42,
+        )
+
+        assert pack["schema_version"] == "of3-affinity-latent-v1"
+        assert pack["representative_coords"].shape == (2, 3, 3)
+        assert pack["si_trunk"].shape == (1, 3, 8)
+        assert pack["ligand_mask"].tolist() == [[0, 0, 1]]
+        assert pack["sample_ranking_score"].tolist() == pytest.approx([0.2, 0.8])
